@@ -1,0 +1,5 @@
+*
+!gate.py
+!default-theme/
+!default-theme/*
+!Dockerfile

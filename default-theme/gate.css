@@ -1,0 +1,127 @@
+/* Neutral default theme; a stack's /theme/gate.css replaces this file. */
+:root {
+    color-scheme: light;
+    --gate-background: #f7f5f2;
+    --gate-surface: #fff;
+    --gate-text: #252525;
+    --gate-muted: #5a5a5a;
+    --gate-accent: #3498db;
+    --gate-border: #d8d4cf;
+    --gate-radius: 6px;
+    --gate-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --gate-background-image: none;
+}
+
+* { box-sizing: border-box; }
+
+.gate-page {
+    position: relative;
+    margin: 0;
+    min-height: 100vh;
+    padding: 0 16px 48px;
+    background-color: var(--gate-background);
+    color: var(--gate-text);
+    font-family: var(--gate-font), sans-serif;
+    line-height: 1.5;
+}
+
+.gate-page::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: clamp(240px, 30vw, 340px);
+    background-image: linear-gradient(rgb(20 20 20 / 56%), rgb(20 20 20 / 76%)),
+        var(--gate-background-image);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: cover;
+}
+
+.gate-header {
+    position: relative;
+    min-height: clamp(240px, 30vw, 340px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.gate-brand {
+    display: block;
+    flex: 0 0 auto;
+    color: #fff;
+    font-size: clamp(1.5rem, 4vw, 2.25rem);
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.gate-header img {
+    display: block;
+    width: clamp(96px, 14vw, 150px);
+    height: auto;
+    filter: drop-shadow(0 3px 8px rgb(0 0 0 / 35%));
+}
+
+.gate-header a:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
+
+.gate-card {
+    position: relative;
+    width: 100%;
+    max-width: 640px;
+    margin: -56px auto 0;
+    padding: clamp(24px, 5vw, 40px);
+    background: var(--gate-surface);
+    border: 1px solid var(--gate-border);
+    border-radius: var(--gate-radius);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+
+.gate-card h1 {
+    margin: 0 0 12px;
+    font-size: clamp(1.75rem, 5vw, 2.5rem);
+    line-height: 1.1;
+    letter-spacing: -.03em;
+}
+
+.gate-message, .gate-error .gate-card > p {
+    margin: 0 0 28px;
+    color: var(--gate-muted);
+}
+
+.gate-eyebrow {
+    margin: 0 0 10px;
+    color: var(--gate-accent);
+    font-size: .82rem;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+}
+
+.gate-card form { display: grid; gap: 20px; }
+.gate-card noscript { display: block; margin-top: 20px; }
+
+.gate-button {
+    display: inline-block;
+    justify-self: start;
+    min-height: 44px;
+    padding: 10px 20px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--gate-accent);
+    color: #fff;
+    font: inherit;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.gate-button:hover { background: #217dbb; }
+.gate-button:focus-visible { outline: 3px solid rgb(52 152 219 / 35%); outline-offset: 3px; }
+
+@media (prefers-reduced-motion: no-preference) {
+    .gate-card { animation: gate-arrive 240ms ease-out; }
+
+    @keyframes gate-arrive {
+        from { opacity: 0; transform: translateY(8px); }
+    }
+}
