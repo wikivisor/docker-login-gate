@@ -1,9 +1,6 @@
-# Login gate overlay for a MediaWiki stack behind Traefik (see README.md).
-# Copy it next to the stack's compose.yml and set three things: the image tag, the wiki service
-# (web below) and the wiki's router name (${COMPOSE_PROJECT_NAME}_mediawiki-http below; with
-# another name, the middleware attaches to nothing and the wiki stays unprotected). Then opt in:
-#   docker compose -f compose.yml -f compose-login-gate.yml up -d --wait --no-deps login-gate
-#   docker compose -f compose.yml -f compose-login-gate.yml up -d --no-deps web
+# Login gate overlay: copy it next to the stack's compose.yml and set the image tag.
+# Turn it on as README.md says: this file in COMPOSE_FILE, then
+# <COMPOSE_PROJECT_NAME>-login-gate@docker first in TRAEFIK_EXTRA_MIDDLEWARES.
 services:
   login-gate:
     image: wikivisor/login-gate:YYYYMMDD-sha7  # pin a published tag; there is no latest
@@ -51,12 +48,3 @@ services:
       interval: 5s
       timeout: 3s
       retries: 3
-
-  # The service that carries the wiki's Traefik router (web, or varnish in front of it),
-  # and that router's name in the label.
-  web:
-    depends_on:
-      login-gate:
-        condition: service_healthy
-    labels:
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}_mediawiki-http.middlewares=${COMPOSE_PROJECT_NAME}-login-gate@docker${TRAEFIK_EXTRA_MIDDLEWARES:+,}${TRAEFIK_EXTRA_MIDDLEWARES:-}
