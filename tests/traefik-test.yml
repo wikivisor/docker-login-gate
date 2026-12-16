@@ -1,0 +1,27 @@
+# Isolated Linux host-network integration fixture; all listeners bind localhost.
+http:
+  routers:
+    wiki:
+      rule: Host(`wiki.example`)
+      middlewares: [gate]
+      service: backend
+    verify:
+      rule: Host(`wiki.example`) && (Path(`/_login-gate/verify`) || PathPrefix(`/_login-gate/assets/`))
+      priority: 1000
+      service: gate
+  middlewares:
+    gate:
+      forwardAuth:
+        address: http://127.0.0.1:18972/auth
+        trustForwardHeader: false
+        forwardBody: false
+        authRequestHeaders: [Cookie]
+  services:
+    backend:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:18973
+    gate:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:18972

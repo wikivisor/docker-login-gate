@@ -1,0 +1,6 @@
+*
+!gate.py
+!gate.css
+!assets/
+!assets/*
+!Dockerfile
