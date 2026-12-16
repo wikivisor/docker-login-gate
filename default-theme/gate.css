@@ -1,4 +1,4 @@
-/* Standalone rendering of the WikiMSK visual identity. */
+/* Neutral default theme; a stack's /theme/gate.css replaces this file. */
 :root {
     color-scheme: light;
     --gate-background: #f7f5f2;
@@ -49,6 +49,9 @@
 .gate-brand {
     display: block;
     flex: 0 0 auto;
+    color: #fff;
+    font-size: clamp(1.5rem, 4vw, 2.25rem);
+    font-weight: 700;
     text-decoration: none;
 }
 

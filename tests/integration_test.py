@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from gate import CLEARANCE, Gate, Server
+from gate import CLEARANCE, Gate, Server, Theme
+from tests.test_gate import make_theme
 
 
 class Backend(BaseHTTPRequestHandler):
@@ -38,11 +40,13 @@ def request(path, method='GET', body=None, headers=None):
 
 
 def main():
-    gate = Gate('wiki.example', 'fake-site', 'fake-secret')
+    theme_dir = tempfile.TemporaryDirectory()
+    theme = Theme(make_theme(theme_dir.name), 'Test Wiki')
+    gate = Gate('wiki.example', 'fake-site', 'fake-secret', 'Test Wiki', theme)
     gate.verify = lambda token: token == 'integration-token'
     servers = [Server(('127.0.0.1', 18972), gate),
                ThreadingHTTPServer(('127.0.0.1', 18973), Backend)]
-    name = 'wikimsk-login-gate-test-' + str(os.getpid())
+    name = 'login-gate-test-' + str(os.getpid())
     started = False
     try:
         for server in servers:
@@ -63,8 +67,9 @@ def main():
         else:
             raise AssertionError('Traefik did not become ready')
         Backend.calls.clear()
-        for asset in ['wikimsk-logo.png', 'wikimsk-background.webp', 'favicon-32x32.png']:
-            assert request('/_login-gate/assets/' + asset)[0] == 200
+        assert theme.assets, 'Test theme has no assets'
+        for asset in theme.assets:
+            assert request(asset)[0] == 200, asset
         assert not Backend.calls, 'Gate assets reached wiki backend'
         target = '/w/index.php?title=Special%3AUserLogin&returnto=Article&returntoquery=oldid%3D12'
         status, headers, body = request(target, headers={
@@ -95,6 +100,7 @@ def main():
         for server in servers:
             server.shutdown()
             server.server_close()
+        theme_dir.cleanup()
 
 
 if __name__ == '__main__':

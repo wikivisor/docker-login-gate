@@ -1,10 +1,10 @@
-"""A small, stateless Traefik ForwardAuth service for protected wikimsk pages.
+"""A small, stateless Traefik ForwardAuth service for protected MediaWiki pages.
 
 Traefik calls this service before forwarding a request to MediaWiki.  Protected
 requests are shown a Cloudflare Turnstile challenge; successful verification
 creates a short-lived clearance cookie, after which Traefik can let the request
 through.  The service deliberately has no MediaWiki, database, or credential
-access.
+access.  Its look comes from a theme directory (``/theme``) read at startup.
 """
 import base64
 import hashlib
@@ -12,6 +12,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -22,33 +23,73 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 VERIFY_PATH = '/_login-gate/verify'
+ASSET_PREFIX = '/_login-gate/assets/'
 # The __Host- prefix is enforced by browsers and prevents a cookie from being
-# scoped to a parent domain or a narrower path.
-CLEARANCE = '__Host-wikimsk_gate'
-CHALLENGE = '__Host-wikimsk_gate_challenge'
+# scoped to a parent domain or a narrower path, so one name serves every wiki.
+CLEARANCE = '__Host-login_gate'
+CHALLENGE = '__Host-login_gate_challenge'
 TTL = 3600
 MAX_BODY = 8192
-# Static assets are loaded once at startup so request handling does not read
-# files from disk and the CSP hash remains stable for the process lifetime.
-ASSETS = {
-    '/_login-gate/assets/' + name: (Path(__file__).with_name('assets').joinpath(name).read_bytes(), mime)
-    for name, mime in [('wikimsklogo.png', 'image/png'), ('wikimsk-background.jpg', 'image/jpeg'),
-                       ('favicon-32x32.png', 'image/png')]
-}
-def asset_data(path):
-    """Return a bundled image as a data URL for dependency-free rendering."""
-    content, mime = ASSETS['/_login-gate/assets/' + path]
-    return 'data:' + mime + ';base64,' + base64.b64encode(content).decode()
+DEFAULT_THEME = Path(__file__).with_name('default-theme')
+# A fixed table, not mimetypes: that module also reads the host's mime.types.
+# SVG is excluded: opened directly on the wiki's host, it could run script there.
+ASSET_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+               '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/vnd.microsoft.icon',
+               '.woff2': 'font/woff2', '.woff': 'font/woff'}
+ASSET_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+ASSET_POLICY = "img-src 'self'; font-src 'self'; "
+# English MediaWiki aliases; GATE_PROTECTED_PAGES replaces the list.
+DEFAULT_PAGES = ('Special:UserLogin Special:Login Special:CreateAccount '
+                 'Special:RecentChanges Special:RequestAccount')
 
 
-STYLE = (Path(__file__).with_name('gate.css').read_text(encoding='utf-8')
-         + '\n:root { --gate-background-image: url("' + asset_data('wikimsk-background.jpg') + '"); }')
-STYLE_POLICY = "style-src 'sha256-" + base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode() + "'; "
-ASSET_POLICY = "img-src 'self' data:; "
-BRAND_HEADER = ('<header class="gate-header"><a class="gate-brand" href="/" '
-                'aria-label="wikimsk home"><img src="' + asset_data('wikimsklogo.png') + '" '
-                'width="150" height="100" alt="wikimsk"></a></header>')
-FAVICON = asset_data('favicon-32x32.png')
+def page_key(title):
+    """Normalise a title for comparison: no spaces or underscores, any case."""
+    return title.replace('_', '').replace(' ', '').casefold()
+
+
+def page_set(value):
+    """Parse a space-separated page list; empty means the default list."""
+    return frozenset(page_key(t) for t in (value.split() or DEFAULT_PAGES.split()))
+
+
+class Theme:
+    """Stylesheet, header and assets, loaded once at startup.
+
+    Each of ``gate.css``, ``header.html`` and ``assets/`` is taken from *path*
+    when present there, otherwise from the image's default theme.  Assets are
+    held in memory, so request handling never reads files from disk and only
+    the files found at startup are served.  Links are never followed (a linked
+    part falls back to the default), hidden assets are skipped, and any other
+    unsupported asset stops startup.
+    """
+
+    def __init__(self, path, site_name):
+        path = Path(path)
+
+        def pick(name):
+            own = path / name
+            return own if own.exists() and not own.is_symlink() else DEFAULT_THEME / name
+
+        self.style = pick('gate.css').read_text(encoding='utf-8')
+        self.style_policy = ("style-src 'sha256-"
+                             + base64.b64encode(hashlib.sha256(self.style.encode()).digest()).decode() + "'; ")
+        header = pick('header.html')
+        self.header = (header.read_text(encoding='utf-8') if header.exists() else
+                       '<header class="gate-header"><a class="gate-brand" href="/">'
+                       + html.escape(site_name) + '</a></header>')
+        self.assets = {}
+        folder = pick('assets')
+        for file in sorted(folder.iterdir()) if folder.is_dir() else ():
+            if file.name.startswith('.') or file.is_symlink() or not file.is_file():
+                continue
+            mime = ASSET_TYPES.get(file.suffix.lower())
+            if not mime or not ASSET_NAME.fullmatch(file.name):
+                raise ValueError('Unsupported theme asset: ' + file.name)
+            self.assets[ASSET_PREFIX + file.name] = (file.read_bytes(), mime)
+        favicon = next((p for p in self.assets if Path(p).stem == 'favicon'), None)
+        self.favicon = ('<link rel="icon" href="' + html.escape(favicon, quote=True) + '">'
+                        if favicon else '')
 
 
 def safe_target(target):
@@ -64,23 +105,24 @@ def safe_target(target):
             and not any(ord(c) < 32 or ord(c) == 127 for c in decoded))
 
 
-def protected(target):
+def protected(target, pages=page_set('')):
     """Determine whether a forwarded URL contains a protected page alias."""
     url = urllib.parse.urlsplit(target)
     titles = urllib.parse.parse_qs(url.query).get('title', [])
-    # English MediaWiki aliases; include PATH_INFO and pretty URL forms.
+    # Include PATH_INFO and pretty URL forms.
     titles += urllib.parse.unquote(url.path).split('/')
-    return any(t.replace('_', '').replace(' ', '').casefold()
-               in ('special:userlogin', 'special:login', 'special:createaccount', 'special:recentchanges', 'special:requestaccount') for t in titles)
+    return any(page_key(t) in pages for t in titles)
 
 
 class Gate:
     """Hold configuration and process-local signing state for the gate."""
 
-    def __init__(self, host, site_key, secret):
-        if not host or any(c in host for c in '/:@ \\') or not site_key or not secret:
-            raise ValueError('GATE_HOST and both Turnstile keys are required')
+    def __init__(self, host, site_key, secret, site_name, theme, pages=page_set('')):
+        if (not host or any(c in host for c in '/:@ \\') or not site_key or not secret
+                or not site_name):
+            raise ValueError('GATE_HOST, GATE_SITE_NAME and both Turnstile keys are required')
         self.host, self.site_key, self.secret = host, site_key, secret
+        self.site_name, self.theme, self.pages = site_name, theme, pages
         # Restarting the single replica deliberately expires all clearance cookies.
         self.key = secrets.token_bytes(32)
         self.verify_slots = threading.BoundedSemaphore(8)
@@ -141,11 +183,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return ''
 
-    def reply(self, status, body='', headers=(), content_type='text/html; charset=utf-8'):
+    def reply(self, status, body='', headers=(), content_type='text/html; charset=utf-8',
+              cache='private, no-store'):
         content = body if isinstance(body, bytes) else body.encode()
         self.send_response(status)
         self.send_header('Content-Type', content_type)
-        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('Cache-Control', cache)
         self.send_header('X-Content-Type-Options', 'nosniff')
         # no-referrer turns native form POST Origin into null in browsers,
         # conflicting with our strict same-origin verification below.
@@ -161,22 +204,28 @@ class Handler(BaseHTTPRequestHandler):
     def cookie_header(self, name, value, ttl):
         return ('Set-Cookie', f'{name}={value}; Max-Age={ttl}; Path=/; Secure; HttpOnly; SameSite=Lax')
 
+    def head(self, title):
+        """Return the document head shared by both screens."""
+        theme = self.gate.theme
+        return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">' + theme.favicon
+                + '<title>' + html.escape(title + ' - ' + self.gate.site_name) + '</title>'
+                '<style>' + theme.style + '</style></head>')
+
     def error(self, status, message, target='/wiki/Special:UserLogin'):
-        self.reply(status, '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-                   + '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                   + '<link rel="icon" href="' + FAVICON + '" sizes="32x32">'
-                   + '<title>Access check - wikimsk</title><style>' + STYLE + '</style></head>'
-                   + '<body class="gate-page gate-error">' + BRAND_HEADER + '<main class="gate-card">'
+        theme = self.gate.theme
+        self.reply(status, self.head('Access check')
+                   + '<body class="gate-page gate-error">' + theme.header + '<main class="gate-card">'
                    + '<h1>Access check</h1><p>' + html.escape(message) + '</p><a class="gate-button" href="'
                    + html.escape(target, quote=True) + '">Try again</a></main></body></html>',
-                   [('Content-Security-Policy', "default-src 'none'; " + STYLE_POLICY + ASSET_POLICY
+                   [('Content-Security-Policy', "default-src 'none'; " + theme.style_policy + ASSET_POLICY
                      + "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")])
 
     def do_GET(self):
         """Serve assets/health, or decide whether Traefik may forward a request."""
-        if self.path in ASSETS:
-            content, mime = ASSETS[self.path]
-            return self.reply(200, content, content_type=mime)
+        if self.path in self.gate.theme.assets:
+            content, mime = self.gate.theme.assets[self.path]
+            return self.reply(200, content, content_type=mime, cache='public, max-age=3600')
         if self.path == '/healthz':
             return self.reply(200, 'ok')
         if self.path != '/auth':
@@ -184,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         target = self.headers.get('X-Forwarded-Uri', '')
         if self.headers.get('X-Forwarded-Host') != self.gate.host or not safe_target(target):
             return self.reply(400)
-        if not protected(target):
+        if not protected(target, self.gate.pages):
             # Unprotected requests do not need a challenge.
             return self.reply(204)
         if self.gate.read(self.cookie(CLEARANCE), 'clearance') == self.gate.host:
@@ -198,24 +247,22 @@ class Handler(BaseHTTPRequestHandler):
         # exact target and to a nonce stored in a separate short-lived cookie.
         state = self.gate.sign('challenge', [target, nonce], 600)
         script_nonce = secrets.token_urlsafe(24)
-        body = '''<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="GATE_FAVICON" sizes="32x32">
-<title>Checking access - wikimsk</title>
-<style>GATE_STYLE</style></head><body class="gate-page gate-challenge">GATE_HEADER<main class="gate-card">
-<p class="gate-eyebrow">wikimsk.org</p><h1>Checking access to wikimsk</h1>
-<p class="gate-message">Please complete the security check to continue.</p>
-<form method="post" action="/_login-gate/verify">
-<input type="hidden" name="state" value="STATE">
-<div class="cf-turnstile" data-sitekey="SITE" data-action="login_gate" data-callback="gateReady"></div>
+        theme = self.gate.theme
+        body = (self.head('Checking access') + '<body class="gate-page gate-challenge">' + theme.header
+                + '<main class="gate-card"><p class="gate-eyebrow">' + html.escape(self.gate.host) + '</p>'
+                + '<h1>Checking access to ' + html.escape(self.gate.site_name) + '</h1>'
+                + '''<p class="gate-message">Please complete the security check to continue.</p>
+<form id="gate-verify" method="post" action="/_login-gate/verify">
+<input type="hidden" name="state" value="''' + html.escape(state, quote=True) + '''">
+<div class="cf-turnstile" data-sitekey="''' + html.escape(self.gate.site_key, quote=True)
+                + '''" data-action="login_gate" data-callback="gateReady"></div>
 <button class="gate-button" type="submit">Continue</button></form><noscript>JavaScript is required for this check.</noscript></main>
-<script nonce="NONCE">function gateReady(){document.querySelector('form').requestSubmit();}</script>
-<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script></body></html>'''
-        body = body.replace('STATE', html.escape(state, quote=True)).replace('SITE', html.escape(self.gate.site_key, quote=True)).replace('NONCE', script_nonce)
-        body = body.replace('GATE_HEADER', BRAND_HEADER).replace('GATE_STYLE', STYLE).replace('GATE_FAVICON', FAVICON)
+<script nonce="''' + script_nonce + '''">function gateReady(){document.getElementById('gate-verify').requestSubmit();}</script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script></body></html>''')
         # Non-2xx is essential: ForwardAuth would otherwise forward to MediaWiki.
         self.reply(403, body, [self.cookie_header(CHALLENGE, nonce, 600),
-            ('Content-Security-Policy', "default-src 'none'; " + STYLE_POLICY + ASSET_POLICY + "script-src 'nonce-" + script_nonce
+            ('Content-Security-Policy', "default-src 'none'; " + theme.style_policy + ASSET_POLICY
+             + "script-src 'nonce-" + script_nonce
              + "' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; "
              "connect-src https://challenges.cloudflare.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")])
 
@@ -287,5 +334,7 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == '__main__':
-    gate = Gate(os.environ['GATE_HOST'], os.environ['TURNSTILE_SITE_KEY'], os.environ['TURNSTILE_SECRET_KEY'])
+    name = os.environ.get('GATE_SITE_NAME', '')
+    gate = Gate(os.environ['GATE_HOST'], os.environ['TURNSTILE_SITE_KEY'], os.environ['TURNSTILE_SECRET_KEY'],
+                name, Theme('/theme', name), page_set(os.environ.get('GATE_PROTECTED_PAGES', '')))
     Server(('0.0.0.0', 8080), gate).serve_forever()

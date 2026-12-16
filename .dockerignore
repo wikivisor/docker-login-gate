@@ -1,6 +1,5 @@
 *
 !gate.py
-!gate.css
-!assets/
-!assets/*
+!default-theme/
+!default-theme/*
 !Dockerfile
