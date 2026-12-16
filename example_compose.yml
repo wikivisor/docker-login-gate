@@ -41,6 +41,8 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-login-gate.tls.certresolver=${TRAEFIK_CERTRESOLVER:-le}
       - traefik.http.services.${COMPOSE_PROJECT_NAME}-login-gate.loadbalancer.server.port=8080
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-login-gate.forwardauth.address=http://${COMPOSE_PROJECT_NAME}-login-gate:8080/auth
+      # 64 KiB: the challenge page with its theme is far below; a larger answer becomes a 401.
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-login-gate.forwardauth.maxResponseBodySize=65536
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-login-gate.forwardauth.trustForwardHeader=false
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-login-gate.forwardauth.forwardBody=false
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-login-gate.forwardauth.authRequestHeaders=Cookie

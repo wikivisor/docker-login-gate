@@ -95,6 +95,11 @@ routed by Traefik on the shared `traefik-public` network. It:
 - runs the gate read-only, as nobody, without capabilities and with memory and process limits;
 - mounts the stack's theme directory at `/theme`;
 - routes `/_login-gate/verify` and `/_login-gate/assets/` to the gate (priority 1000);
+- limits the gate's ForwardAuth answers to 64 KiB (`maxResponseBodySize`, Traefik v3.6.9 or
+  later). Without it Traefik reads them unbounded and warns about memory exhaustion; with it
+  Traefik allocates that much for every answer, so keep it small. A challenge page over the
+  limit (CSS and header included) reaches the browser as a bare 401, so keep themes far below
+  it. Assets and verification are routed to the gate directly and are not limited;
 - prepends the ForwardAuth middleware to the wiki router's middlewares, keeping
   `TRAEFIK_EXTRA_MIDDLEWARES` after it, and makes the wiki service wait for a healthy gate.
 
