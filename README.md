@@ -126,6 +126,8 @@ TAG=$(date -u +%Y%m%d)-$(git rev-parse HEAD | cut -c1-7)
 git archive HEAD | docker buildx build --platform linux/amd64 --pull --no-cache --tag wikivisor/login-gate:$TAG --push -
 ```
 
+Keep `--no-cache`: the build upgrades Alpine's packages, and a cached layer would ship old ones.
+
 ## Tests
 
 ```sh
