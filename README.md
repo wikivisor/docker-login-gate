@@ -77,10 +77,11 @@ is skipped.
 Two settings in `.env`, in this order:
 
 1. Add the overlay to `COMPOSE_FILE`, then run `docker compose up -d --wait login-gate`.
-2. Put the gate first in `TRAEFIK_EXTRA_MIDDLEWARES` (for `COMPOSE_PROJECT_NAME=mywiki`:
-   `mywiki-login-gate@docker`, or `mywiki-login-gate@docker,crowdsec@file` next to an existing
-   one), then run `docker compose up -d`. This restarts `web` or `varnish`, whichever serves
-   the wiki.
+2. Add the gate to `TRAEFIK_EXTRA_MIDDLEWARES`, then run `docker compose up -d`. This
+   restarts `web` or `varnish`, whichever serves the wiki. For `COMPOSE_PROJECT_NAME=mywiki`:
+   `mywiki-login-gate@docker`. Other middlewares stay in the list; they run in the order
+   listed, so put CrowdSec before the gate to block banned visitors before they see the
+   check: `crowdsec@file,mywiki-login-gate@docker`.
 
 If the two get out of step:
 

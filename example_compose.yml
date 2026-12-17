@@ -1,6 +1,6 @@
 # Login gate overlay: copy it next to the stack's compose.yml and set the image tag.
 # Turn it on as README.md says: this file in COMPOSE_FILE, then
-# <COMPOSE_PROJECT_NAME>-login-gate@docker first in TRAEFIK_EXTRA_MIDDLEWARES.
+# <COMPOSE_PROJECT_NAME>-login-gate@docker in TRAEFIK_EXTRA_MIDDLEWARES.
 services:
   login-gate:
     image: wikivisor/login-gate:YYYYMMDD-sha7  # pin a published tag; there is no latest
