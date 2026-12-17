@@ -10,117 +10,111 @@ There is no `latest` tag: pin a tag.
 
 ## How it works
 
-Traefik asks the gate about every wiki request. The gate first refuses (400) a request for
-another host or with an unsafe URL (over 6000 characters, a backslash, control characters, or
-a path starting with `//`). Requests for a protected page then need a clearance cookie; every
-other request gets an immediate allow (204).
+Traefik asks the gate about every wiki request:
 
-1. Without clearance, the gate answers with a standalone challenge page (HTTP 403, so Traefik
-   never forwards the request to the wiki).
-2. The browser solves Turnstile and posts the token to `/_login-gate/verify`. The gate checks it
-   with Cloudflare's siteverify, requiring the configured host name and `action=login_gate`.
-3. On success the gate sets a `Secure`, `HttpOnly`, `SameSite=Lax`, host-only cookie
-   (`__Host-login_gate`) for one hour and redirects to the original URL, query string included.
+- Most requests pass at once.
+- A protected page (login, account creation…) needs a pass. Without one, the visitor gets a
+  Turnstile check instead of the page. After the check, the gate gives a one-hour pass (the
+  cookie `__Host-login_gate`) and sends the visitor on to the page they asked for.
+- Odd requests (another host name, unsafe URLs) are refused.
 
-The signing key is generated at startup, so a restart invalidates every clearance. There is no
-database, persistent state or IP binding. A solved cookie can be reused for its lifetime: this is
-a challenge gate, not proof that a client is human. The gate has no MediaWiki, database or
-credential access, and never logs URLs, cookies, tokens or verification responses.
+Good to know:
 
-Protected pages are matched in any URL's path segments and `title` query parameters (pretty
-URLs, `PATH_INFO`, `index.php?title=`), including percent encoding, ignoring case, spaces and
-underscores. Matching is by URL, not by endpoint: ordinary API requests pass, but any request
-whose URL names a protected page, `api.php` included, needs clearance. A protected page's POST
-without a valid clearance gets a 403 with a retry link: credentials are neither read nor
-replayed. A valid clearance lets the POST through unchanged.
-
-The wiki must be served over HTTPS on the default port: verification accepts only an `Origin`
-of exactly `https://` + `GATE_HOST`, and both cookies are `Secure`.
-
-If the wiki also runs a Turnstile check on its login form (e.g. the LoginTurnstile extension),
-users can see two challenges. The gate's token is never reused for the form: Turnstile tokens
-are single-use.
-
-Keep the single replica healthy: if the gate is unreachable, ForwardAuth fails closed for the
-whole wiki.
+- **HTTPS only**, on the normal port. Over plain HTTP the check can't be completed.
+- **Restarting the gate cancels all passes.** It keeps nothing on disk.
+- **If the gate is down, the whole wiki is down.** Keep it running.
+- **Two checks:** if the wiki also checks its login form (e.g. LoginTurnstile), users see both.
+- A pass proves someone solved the check, not that a human is using it now.
+- The gate never sees passwords and logs nothing about visitors.
+- Pages are matched in any URL form (`/wiki/…`, `index.php?title=…`, encoded or not, any
+  case). The API isn't gated, unless its URL names a protected page.
 
 ## Configuration
 
-| Variable | Required | Meaning |
+| Variable | Required | What it is |
 |---|---|---|
-| `GATE_HOST` | yes | The wiki's host name (no scheme or port); requests for other hosts are refused, and Turnstile must report this host |
-| `GATE_SITE_NAME` | yes | The wiki's name, shown in the page title and heading |
-| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | yes | The Turnstile widget's keys; the widget must allow `GATE_HOST` |
-| `GATE_PROTECTED_PAGES` | no | Space-separated page names that replace the default list: `Special:UserLogin Special:Login Special:CreateAccount Special:RecentChanges Special:RequestAccount`. Add localized aliases here if the wiki's language isn't English |
+| `GATE_HOST` | yes | the wiki's host name, e.g. `wiki.example.org` |
+| `GATE_SITE_NAME` | yes | the wiki's name, shown on the page |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | yes | the Turnstile widget's keys; the widget must allow `GATE_HOST` |
+| `GATE_PROTECTED_PAGES` | no | space-separated pages to protect instead of the default `Special:UserLogin Special:Login Special:CreateAccount Special:RecentChanges Special:RequestAccount`; a value replaces this list, it doesn't add to it |
 
-Changing a variable needs the container recreated (`up -d`, which Compose does when the
-environment changed; a restart keeps the old environment), not a new image.
+After changing a variable, run `docker compose up -d` (a restart keeps the old values).
 
 ## Theme
 
-The gate reads its look from `/theme` at startup. Each part is optional; a missing part comes
-from the image's neutral default theme (`default-theme/`):
+Mount a folder at `/theme` to change the look. Each part is optional; what's missing comes from
+the plain default theme (`default-theme/`):
 
 ```
 /theme/
-  gate.css       the stylesheet; replaces the default one entirely
-  header.html    the page header, inserted as is (default: the site name, linking to /)
-  assets/        images and fonts, served at /_login-gate/assets/<file name>
+  gate.css       your stylesheet (replaces the default one)
+  header.html    your page header (default: the site name, linking to /)
+  assets/        your images and fonts, at /_login-gate/assets/<file name>
 ```
 
-- **Styles**: the variables at the top of `default-theme/gate.css` set colours, font and
-  corners; `.gate-card` and `.gate-button` apply to both screens, `.gate-challenge` and
-  `.gate-error` allow screen-specific rules, `.gate-eyebrow` is the line above the heading
-  (hide it with `display: none` if unwanted). The CSS is embedded in the page and allowed by a
-  CSP hash computed at startup.
-- **Header**: trusted markup from the stack, so keep it to links and images: the page's CSP
-  blocks inline scripts and `style` attributes in it.
-- **Assets**: PNG, JPEG, WebP, GIF, ICO, WOFF and WOFF2 files directly in `assets/` (folders
-  inside it are ignored), named with letters, digits, `.`, `_` and `-`, starting with a letter
-  or digit. They are referenced by their URL (`url("/_login-gate/assets/banner.jpg")`,
-  `<img src="/_login-gate/assets/logo.png">`). A file named `favicon.*` becomes the page icon.
-  Files are read into memory at startup and only they are served, browser-cacheable for an
-  hour. Hidden files are skipped; links are never followed (a linked part falls back to the
-  default); any other file, or a name outside these rules, stops startup, and with it the
-  wiki (ForwardAuth fails closed). SVG is not allowed: opened directly on the wiki's host, it
-  could run script there.
-- **Applying changes**: restart the gate, with the overlay included
-  (`docker compose -f compose.yml -f compose-login-gate.yml restart login-gate`).
+- **Start from `default-theme/gate.css`.** Its variables at the top set colours, font and
+  corners. To hide the small line above the heading: `.gate-eyebrow { display: none; }`.
+- **`header.html`**: links and images only. Scripts and `style="…"` are blocked.
+- **Assets**: PNG, JPEG, WebP, GIF, ICO, WOFF or WOFF2, directly in `assets/`. Names: letters,
+  digits, `.`, `_`, `-`. Use them by URL, e.g. `<img src="/_login-gate/assets/logo.png">`. A file
+  named `favicon.*` becomes the page icon.
+- **No SVG**, and no other file types: the gate won't start, and then the wiki is down. Hidden
+  files are ignored; links are not followed.
+- **After a change**, run `docker compose restart login-gate`.
 
 ## Deployment
 
-[`example_compose.yml`](example_compose.yml) is a Compose overlay for a stack whose wiki is
-routed by Traefik on the shared `traefik-public` network. It:
+Copy [`example_compose.yml`](example_compose.yml) into the stack. It runs the gate with the
+stack's theme, sends `/_login-gate/…` to it, and defines the middleware
+`<COMPOSE_PROJECT_NAME>-login-gate@docker`. It doesn't touch the wiki's own services, so it
+works with or without Varnish.
 
-- runs the gate read-only, as nobody, without capabilities and with memory and process limits;
-- mounts the stack's theme directory at `/theme`;
-- routes `/_login-gate/verify` and `/_login-gate/assets/` to the gate (priority 1000);
-- prepends the ForwardAuth middleware to the wiki router's middlewares, keeping
-  `TRAEFIK_EXTRA_MIDDLEWARES` after it, and makes the wiki service wait for a healthy gate.
+**Add the gate or a basic-auth overlay, never both.** With both, basic auth wins and the gate
+is skipped.
 
-Set the service that carries the wiki's router (`web`, or `varnish` when a cache sits in front
-of it) and that router's name in its label (`${COMPOSE_PROJECT_NAME}_mediawiki-http` in the
-example): with a wrong router name the middleware attaches to nothing and the wiki stays
-unprotected. Start the gate first (`--wait` returns once it is healthy), then recreate that
-service so it picks up the labels:
+### Turn it on
 
-```sh
-docker compose -f compose.yml -f compose-login-gate.yml config --quiet
-docker compose -f compose.yml -f compose-login-gate.yml up -d --wait --no-deps login-gate
-docker compose -f compose.yml -f compose-login-gate.yml up -d --no-deps web
-```
+Two settings in `.env`, in this order:
 
-Always include the overlay in later Compose commands, or the protection is dropped. To roll
-back, reattach the original middleware list before stopping the gate:
+1. Add the overlay to `COMPOSE_FILE`, then run `docker compose up -d --wait login-gate`.
+2. Add the gate to `TRAEFIK_EXTRA_MIDDLEWARES`, then run `docker compose up -d`. This
+   restarts `web` or `varnish`, whichever serves the wiki. For `COMPOSE_PROJECT_NAME=mywiki`:
+   `mywiki-login-gate@docker`. Other middlewares stay in the list; they run in the order
+   listed, so put CrowdSec before the gate to block banned visitors before they see the
+   check: `crowdsec@file,mywiki-login-gate@docker`.
 
-```sh
-docker compose -f compose.yml up -d --no-deps web
-docker compose -f compose.yml -f compose-login-gate.yml stop login-gate
-```
+If the two get out of step:
 
-To check a deployment, open a protected page (e.g. `/wiki/Special:UserLogin`) in a fresh
-browser: the first answer is the gate's 403 and the wiki logs no request until the check is
-solved; then the original URL opens and the login works. Never cache challenge pages.
+- Gate listed but not running: the wiki is down.
+- Gate running but not listed: the login pages are open.
+
+### Update it
+
+`docker compose up -d --pull always --wait login-gate`. Only the gate restarts; the wiki is
+down for those few seconds.
+
+### Turn it off
+
+1. Remove the gate from `TRAEFIK_EXTRA_MIDDLEWARES`, then run `docker compose up -d`.
+2. Run `docker compose rm -sf login-gate`, then remove the overlay from `COMPOSE_FILE`.
+
+### Coming from an older overlay
+
+If the old overlay added the gate to the wiki's middleware label itself, put the gate in
+`TRAEFIK_EXTRA_MIDDLEWARES` **before** the first `up -d` with the new one. Otherwise the login
+pages are open.
+
+### Size limit
+
+The overlay caps the gate's answers to Traefik at 64 KiB (`maxResponseBodySize`, Traefik
+3.6.9 or later). Without a cap Traefik warns about memory; a bigger cap costs memory on every
+request. A challenge page over 64 KiB shows up as a bare 401, so keep themes small. Images and
+fonts don't count.
+
+### Check it
+
+Open `/wiki/Special:UserLogin` in a private window. You should get the gate first, and after
+the check the login page and a working login.
 
 ## Build and publish
 
