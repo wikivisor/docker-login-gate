@@ -28,6 +28,10 @@ Good to know:
 - The gate never sees passwords and logs nothing about visitors.
 - Pages are matched in any URL form (`/wiki/…`, `index.php?title=…`, encoded or not, any
   case). The API isn't gated, unless its URL names a protected page.
+- An entry with a slash, such as `Special:FormEdit/Request_account_prompt`, protects that page
+  and the subpages after it (`…/Request_account_prompt/New_person`), in the same URL forms. The
+  plain page (`Special:FormEdit`) and other subpages stay open; listing `Special:FormEdit`
+  itself protects every subpage in a `/Special:FormEdit/…` URL, but not `?title=Special:FormEdit/…`.
 
 ## Configuration
 
@@ -36,7 +40,7 @@ Good to know:
 | `GATE_HOST` | yes | the wiki's host name, e.g. `wiki.example.org` |
 | `GATE_SITE_NAME` | yes | the wiki's name, shown on the page |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | yes | the Turnstile widget's keys; the widget must allow `GATE_HOST` |
-| `GATE_PROTECTED_PAGES` | no | space-separated pages to protect instead of the default `Special:UserLogin Special:Login Special:CreateAccount Special:RecentChanges Special:RequestAccount`; a value replaces this list, it doesn't add to it |
+| `GATE_PROTECTED_PAGES` | no | space-separated pages to protect instead of the default `Special:UserLogin Special:Login Special:CreateAccount Special:RecentChanges Special:RequestAccount`; a value replaces this list, it doesn't add to it; an entry with a slash covers a page and its subpages (see above); a value that names no page (e.g. `/`) stops the gate at startup |
 
 After changing a variable, run `docker compose up -d` (a restart keeps the old values).
 

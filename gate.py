@@ -7,6 +7,7 @@ through.  The service deliberately has no MediaWiki, database, or credential
 access.  Its look comes from a theme directory (``/theme``) read at startup.
 """
 import base64
+import collections
 import hashlib
 import hmac
 import html
@@ -48,9 +49,32 @@ def page_key(title):
     return title.replace('_', '').replace(' ', '').casefold()
 
 
+def page_keys(text):
+    """Split a title or a path on slashes into its non-empty normalised parts."""
+    return [key for key in map(page_key, text.split('/')) if key]
+
+
+# The protected pages: plain keys, and for entries with a slash the tuples of their parts' keys.
+Pages = collections.namedtuple('Pages', 'plain slashed')
+
+
 def page_set(value):
-    """Parse a space-separated page list; empty means the default list."""
-    return frozenset(page_key(t) for t in (value.split() or DEFAULT_PAGES.split()))
+    """Parse a space-separated page list; empty means the default list.
+
+    A plain entry is one normalised title.  An entry with a slash, such as
+    ``Special:FormEdit/Some_form``, names a page and what follows it (see
+    ``protected``).  A list that names no page is an error: the gate would protect nothing.
+    """
+    plain, slashed = set(), set()
+    for entry in value.split() or DEFAULT_PAGES.split():
+        keys = page_keys(entry)
+        if len(keys) == 1:
+            plain.add(keys[0])
+        elif keys:
+            slashed.add(tuple(keys))
+    if not plain and not slashed:
+        raise ValueError('GATE_PROTECTED_PAGES names no page')
+    return Pages(frozenset(plain), frozenset(slashed))
 
 
 class Theme:
@@ -106,12 +130,26 @@ def safe_target(target):
 
 
 def protected(target, pages=page_set('')):
-    """Determine whether a forwarded URL contains a protected page alias."""
+    """Determine whether a forwarded URL contains a protected page alias.
+
+    A plain entry matches a whole ``title`` value or any one part of the path.  An
+    entry with a slash matches a ``title`` that starts with its parts, or a run of
+    path parts (so ``/wiki/…`` and ``/w/index.php/…`` forms match too), and so also
+    the subpages after it; the page without them stays open.
+    """
     url = urllib.parse.urlsplit(target)
-    titles = urllib.parse.parse_qs(url.query).get('title', [])
+    titles = [page_keys(t) for t in urllib.parse.parse_qs(url.query).get('title', [])]
     # Include PATH_INFO and pretty URL forms.
-    titles += urllib.parse.unquote(url.path).split('/')
-    return any(page_key(t) in pages for t in titles)
+    path = page_keys(urllib.parse.unquote(url.path))
+    if any(len(t) == 1 and t[0] in pages.plain for t in titles) or any(k in pages.plain for k in path):
+        return True
+    for entry in pages.slashed:
+        size = len(entry)
+        if any(tuple(t[:size]) == entry for t in titles):
+            return True
+        if any(tuple(path[i:i + size]) == entry for i in range(len(path) - size + 1)):
+            return True
+    return False
 
 
 class Gate:
