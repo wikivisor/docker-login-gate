@@ -274,15 +274,57 @@ class PageTests(unittest.TestCase):
         self.assertFalse(protected('/wiki/Special:RequestAccount', pages))
         self.assertFalse(protected('/wiki/Special:RecentChanges', pages))
 
+    def test_slash_entry_protects_a_page_and_its_subpages_in_every_url_form(self):
+        pages = page_set('Special:UserLogin Special:FormEdit/Request_account_prompt')
+        for target in ['/Special:FormEdit/Request_account_prompt',
+                       '/wiki/special:formedit/request account prompt',
+                       '/w/index.php/Special:FormEdit/Request_account_prompt',
+                       '/Special:FormEdit/Request_account_prompt/New_person',
+                       '/Special%3AFormEdit%2FRequest_account_prompt',
+                       '/w/index.php?title=Special:FormEdit/Request_account_prompt',
+                       '/w/index.php?title=Special%3AFormEdit%2FRequest_account_prompt&x=1',
+                       '/w/index.php?x=1&title=Special:FormEdit/Request_account_prompt/New_person',
+                       '/w/index.php?title=Article&title=Special:FormEdit/Request_account_prompt']:
+            with self.subTest(target=target):
+                self.assertTrue(protected(target, pages))
+        for target in ['/Special:FormEdit', '/Special:FormEdit/Other_form',
+                       '/Special:FormEdit/Request_account_prompt_archive',
+                       '/Special:FormEdit/Archive/Request_account_prompt',
+                       '/Request_account_prompt', '/wiki/Article',
+                       '/w/index.php?title=Special:FormEdit&target=Request_account_prompt',
+                       '/w/index.php?title=Article/Special:FormEdit/Request_account_prompt',
+                       '/w/index.php?title=Article&returnto=Special:FormEdit/Request_account_prompt']:
+            with self.subTest(target=target):
+                self.assertFalse(protected(target, pages))
+        # Plain entries keep their meaning next to a slash entry.
+        self.assertTrue(protected('/wiki/Special:UserLogin', pages))
+
+    def test_empty_parts_count_the_same_in_the_list_and_in_urls(self):
+        self.assertEqual(page_set('Special:FormEdit/'), page_set('Special:FormEdit'))
+        self.assertEqual(page_set('//A//B/'), page_set('A/B'))
+        pages = page_set('Special:FormEdit//Some_form')
+        for target in ['/Special:FormEdit/Some_form', '/Special:FormEdit//Some_form',
+                       '/wiki//Special:FormEdit///Some_form/', '/w/index.php?title=Special:FormEdit//Some_form']:
+            with self.subTest(target=target):
+                self.assertTrue(protected(target, pages))
+
+    def test_a_list_naming_no_page_is_an_error(self):
+        for value in ['/', '/ //', '_ __']:
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'GATE_PROTECTED_PAGES'):
+                page_set(value)
+
     def test_server_uses_the_gate_list(self):
         with tempfile.TemporaryDirectory() as root:
             gate = Gate('wiki.example', 'site', 'secret', 'W', Theme(root, 'W'),
-                        page_set('Special:UserLogin'))
+                        page_set('Special:UserLogin Special:FormEdit/Request_account_prompt'))
             server = Server(('127.0.0.1', 0), gate)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                for target, status in [('/wiki/Special:UserLogin', 403), ('/wiki/Special:RequestAccount', 204)]:
+                for target, status in [('/wiki/Special:UserLogin', 403), ('/wiki/Special:RequestAccount', 204),
+                                       ('/Special:FormEdit/Request_account_prompt', 403),
+                                       ('/w/index.php?title=Special:FormEdit/Request_account_prompt', 403),
+                                       ('/Special:FormEdit/Other_form', 204)]:
                     connection = http.client.HTTPConnection(*server.server_address, timeout=3)
                     connection.request('GET', '/auth', headers={'X-Forwarded-Host': 'wiki.example',
                                        'X-Forwarded-Uri': target, 'X-Forwarded-Method': 'GET'})
